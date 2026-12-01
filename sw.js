@@ -1,5 +1,5 @@
 // Service worker: lets the notebook open even without internet.
-const CACHE = 'mahberet-v13';
+const CACHE = 'mahberet-v14';
 const FILES = ['./', './index.html'];
 
 self.addEventListener('install', e => {
