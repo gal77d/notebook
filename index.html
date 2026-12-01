@@ -42,6 +42,8 @@
     font-weight:700;font-size:14px;text-align:center;word-break:break-word;box-shadow:0 1px 2px rgba(0,0,0,.15)}
   .cover .more{position:absolute;top:6px;right:6px;z-index:2;width:32px;height:32px;border-radius:50%;background:rgba(255,255,255,.85);
     display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800;line-height:1}
+  .cover.thumb{background-size:cover!important;background-position:center top!important}
+  .cover.thumb .label{position:absolute;bottom:10px}
   .card .name{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .card .meta{font-size:12px;color:var(--muted)}
   .new-card .cover{background:transparent;border:2px dashed #c9c2b3;box-shadow:none;color:var(--muted);font-size:15px;font-weight:600;flex-direction:column;gap:6px}
@@ -181,6 +183,8 @@
 <section id="library">
   <div class="lib-head">
     <h1>המחברות שלי</h1>
+    <button class="btn primary" id="bookBtn">+ ספר (PDF)</button>
+    <input type="file" id="bookFile" accept="application/pdf,.pdf" class="hidden">
     <button class="btn" id="importBtn">שחזור</button>
     <button class="btn" id="backupBtn">גיבוי</button>
     <input type="file" id="importFile" accept="application/json,.json" class="hidden">
@@ -329,7 +333,7 @@
 (() => {
 'use strict';
 
-const VERSION = '1.14';
+const VERSION = '1.15';
 
 /* ================= Constants ================= */
 const W = 1000, H = 1414;               // logical page size (A4 ratio)
@@ -362,11 +366,12 @@ const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('mahberet-db', 1);
+      const r = indexedDB.open('mahberet-db', 2);
       r.onupgradeneeded = () => {
         const d = r.result;
         if (!d.objectStoreNames.contains('notebooks')) d.createObjectStore('notebooks', { keyPath: 'id' });
         if (!d.objectStoreNames.contains('pages')) d.createObjectStore('pages', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('files')) d.createObjectStore('files', { keyPath: 'id' });   // PDF books
       };
       r.onsuccess = () => { this.db = r.result; res(); };
       r.onerror = () => rej(r.error);
@@ -413,11 +418,11 @@ function renderLibrary() {
     const card = document.createElement('div');
     card.className = 'card';
     const cover = document.createElement('div');
-    cover.className = 'cover';
-    cover.style.background = nb.cover;
+    cover.className = 'cover' + (nb.thumb ? ' thumb' : '');
+    cover.style.background = nb.thumb ? `url(${nb.thumb})` : nb.cover;
     const label = document.createElement('div');
     label.className = 'label';
-    label.textContent = nb.name;
+    label.textContent = (nb.kind === 'book' ? '📖 ' : '') + nb.name;
     const more = document.createElement('button');
     more.className = 'more';
     more.textContent = '⋯';
@@ -447,6 +452,7 @@ async function createNotebook(data) {
 
 async function deleteNotebook(nb) {
   for (const pid of nb.pageIds) await DB.del('pages', pid);
+  if (nb.fileId) { await DB.del('files', nb.fileId).catch(() => {}); pdfDocs.delete(nb.fileId); }
   await DB.del('notebooks', nb.id);
   notebooks = notebooks.filter(n => n.id !== nb.id);
 }
@@ -533,7 +539,7 @@ async function openNotebook(nb) {
     const p = (await DB.get('pages', pid)) || { id: pid, strokes: [] };
     const strokes = p.strokes || [];
     strokes.forEach(s => { if (!s.id) s.id = uid(); });     // older strokes had no id
-    pages.push({ id: p.id, strokes, tpl: p.tpl || null, undo: [], redo: [] });
+    pages.push({ id: p.id, strokes, tpl: p.tpl || null, pdf: p.pdf || null, undo: [], redo: [] });
   }
   lastPage = pages[0] || null;
   zoom = 1;
@@ -824,6 +830,7 @@ function renderPage(p) {
   if (!p.visible || !p.canvas || p.canvas.width < 2) return;
   const ctx = pctx(p);
   drawTemplate(ctx, current, p.tpl);
+  if (p.pdf) drawPdfPage(ctx, p);
   drawAll(ctx, p);
 }
 function bbox(s) {
@@ -833,6 +840,113 @@ function bbox(s) {
   for (let i = 0; i < a.length; i += 3) { x0 = Math.min(x0, a[i]); x1 = Math.max(x1, a[i]); y0 = Math.min(y0, a[i + 1]); y1 = Math.max(y1, a[i + 1]); }
   return [x0, y0, x1, y1];
 }
+
+/* ================= Books (PDF) ================= */
+let pdfLib = null;
+function loadPdfLib() {
+  if (pdfLib) return pdfLib;
+  pdfLib = new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'lib/pdf.min.js';
+    s.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js'; res(window.pdfjsLib); };
+    s.onerror = () => { pdfLib = null; rej(new Error('לא הצלחתי לטעון את קורא ה-PDF (צריך אינטרנט בפעם הראשונה)')); };
+    document.head.appendChild(s);
+  });
+  return pdfLib;
+}
+const pdfDocs = new Map();      // fileId → Promise<PDFDocument>
+function pdfDoc(fileId) {
+  if (!pdfDocs.has(fileId)) {
+    pdfDocs.set(fileId, (async () => {
+      const lib = await loadPdfLib();
+      const f = await DB.get('files', fileId);
+      if (!f) throw new Error('קובץ הספר חסר');
+      const data = f.blob ? new Uint8Array(await f.blob.arrayBuffer()) : new Uint8Array(f.data);
+      return lib.getDocument({ data }).promise;
+    })().catch(e => { pdfDocs.delete(fileId); throw e; }));
+  }
+  return pdfDocs.get(fileId);
+}
+const pdfCache = new Map();     // "file:page" → canvas (only the last few pages stay in memory)
+const pdfPending = new Map();
+const PDF_CACHE_MAX = 10;
+function pdfBitmap(ref) {
+  const key = ref.file + ':' + ref.page;
+  if (pdfCache.has(key)) { const c = pdfCache.get(key); pdfCache.delete(key); pdfCache.set(key, c); return Promise.resolve(c); }
+  if (pdfPending.has(key)) return pdfPending.get(key);
+  const job = (async () => {
+    const doc = await pdfDoc(ref.file);
+    const page = await doc.getPage(ref.page);
+    const vp1 = page.getViewport({ scale: 1 });
+    const scale = Math.min(3, 1500 / vp1.width);
+    const vp = page.getViewport({ scale });
+    const c = document.createElement('canvas');
+    c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    pdfCache.set(key, c);
+    while (pdfCache.size > PDF_CACHE_MAX) { const k = pdfCache.keys().next().value; const old = pdfCache.get(k); old.width = old.height = 1; pdfCache.delete(k); }
+    return c;
+  })().finally(() => pdfPending.delete(key));
+  pdfPending.set(key, job);
+  return job;
+}
+// draws the book page to fit inside the notebook page
+function drawPdfPage(ctx, p) {
+  const key = p.pdf.file + ':' + p.pdf.page;
+  const c = pdfCache.get(key);
+  if (!c) {
+    ctx.save(); ctx.fillStyle = '#9aa0aa'; ctx.font = '600 28px -apple-system, Arial'; ctx.textAlign = 'center';
+    ctx.fillText('טוען עמוד…', W / 2, H / 2); ctx.restore();
+    pdfBitmap(p.pdf).then(() => { if (p.visible) renderPage(p); }).catch(err => { if (p.visible) toast(err.message || 'שגיאה בטעינת הספר', 4000); });
+    return;
+  }
+  const k = Math.min(W / c.width, H / c.height);
+  const w = c.width * k, h = c.height * k;
+  ctx.save(); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(c, (W - w) / 2, (H - h) / 2, w, h);
+  ctx.restore();
+}
+
+async function importBook(file) {
+  let doc;
+  try {
+    toast('פותח את הספר…', 60000);
+    const lib = await loadPdfLib();
+    const buf = await file.arrayBuffer();
+    doc = await lib.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
+    const fileId = uid();
+    await DB.put('files', { id: fileId, name: file.name, blob: new Blob([buf], { type: 'application/pdf' }) });
+    const n = doc.numPages, pageIds = [];
+    for (let i = 1; i <= n; i++) {
+      const id = uid(); pageIds.push(id);
+      await DB.put('pages', { id, strokes: [], tpl: 'blank', pdf: { file: fileId, page: i } });
+      if (i % 25 === 0) toast(`מכין עמודים… ${i}/${n}`, 60000);
+    }
+    // small cover picture from page 1
+    let thumb = null;
+    try {
+      const pg = await doc.getPage(1), vp1 = pg.getViewport({ scale: 1 });
+      const vp = pg.getViewport({ scale: 300 / vp1.width });
+      const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+      await pg.render({ canvasContext: x, viewport: vp }).promise;
+      thumb = c.toDataURL('image/jpeg', 0.75);
+    } catch (e) {}
+    const nb = { id: uid(), name: file.name.replace(/\.pdf$/i, ''), cover: '#264653', template: 'blank', paper: 'white',
+                 kind: 'book', fileId, thumb, pageIds, created: Date.now(), updated: Date.now() };
+    await DB.put('notebooks', nb);
+    notebooks.push(nb);
+    pdfDocs.set(fileId, Promise.resolve(doc));
+    renderLibrary();
+    toast(`הספר נוסף · ${n} עמודים`, 3000);
+  } catch (e) {
+    toast('לא הצלחתי לפתוח את ה-PDF: ' + (e && e.message || e), 5000);
+  }
+}
+$('bookBtn').onclick = () => $('bookFile').click();
+$('bookFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importBook(f); };
 
 /* ================= Saving ================= */
 const saveTimers = new Map();
@@ -844,7 +958,7 @@ function scheduleSave(p) {
 }
 function savePageNow(p) {
   saveTimers.delete(p.id);
-  DB.put('pages', { id: p.id, strokes: p.strokes, tpl: p.tpl || null }).then(flashSaved).catch(() => toast('שגיאה בשמירה!'));
+  DB.put('pages', { id: p.id, strokes: p.strokes, tpl: p.tpl || null, pdf: p.pdf || null }).then(flashSaved).catch(() => toast('שגיאה בשמירה!'));
   if (current) DB.put('notebooks', current);
 }
 function flushSaves() {
@@ -2156,6 +2270,7 @@ async function renderPageImage(p, scale, type) {
   const ctx = c.getContext('2d');
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   drawTemplate(ctx, current, p.tpl);
+  if (p.pdf) { await pdfBitmap(p.pdf).catch(() => null); drawPdfPage(ctx, p); }
   drawAll(ctx, p);
   return c;
 }
@@ -2183,6 +2298,7 @@ async function printNotebook() {
 async function exportBackup() {
   flushSaves();
   const data = { app: 'mahberet', v: 1, date: Date.now(), notebooks: await DB.all('notebooks'), pages: await DB.all('pages') };
+  if (data.notebooks.some(n => n.kind === 'book')) toast('שים לב: קבצי ה-PDF של הספרים לא נכנסים לגיבוי, רק מה שכתבת עליהם', 4500);
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   shareOrDownload(blob, `notebook-backup-${new Date().toISOString().slice(0, 10)}.json`);
 }

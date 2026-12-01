@@ -1,6 +1,6 @@
 // Service worker: lets the notebook open even without internet.
-const CACHE = 'mahberet-v14';
-const FILES = ['./', './index.html'];
+const CACHE = 'mahberet-v15';
+const FILES = ['./', './index.html', './lib/pdf.min.js', './lib/pdf.worker.min.js'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)));
