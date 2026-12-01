@@ -294,7 +294,7 @@
 (() => {
 'use strict';
 
-const VERSION = '1.8';
+const VERSION = '1.9';
 
 /* ================= Constants ================= */
 const W = 1000, H = 1414;               // logical page size (A4 ratio)
@@ -1647,17 +1647,20 @@ $('photoFile').onchange = $('cameraFile').onchange = async e => {
 
 /* ================= AI answers ================= */
 const AI_PROVIDERS = {
-  gemini: { label: 'Gemini (חינם)', model: 'gemini-flash-latest',
+  groq:   { label: 'Groq (חינם)', model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+            help: 'מפתח חינמי: console.groq.com/keys ← Create API Key' },
+  gemini: { label: 'Gemini', model: 'gemini-flash-latest',
             help: 'מפתח חינמי: aistudio.google.com/apikey ← Create API key' },
   claude: { label: 'Claude', model: 'claude-sonnet-5-5',
             help: 'מפתח: console.anthropic.com ← API Keys (בתשלום לפי שימוש)' }
 };
-settings.ai = Object.assign({ provider: 'gemini', key: '', model: '' }, settings.ai || {});
+settings.ai = Object.assign({ provider: 'groq', key: '', model: '' }, settings.ai || {});
+if (!settings.ai.keys) settings.ai.keys = {};   // one saved key per provider
 let aiDraft = null, aiAfterSave = null;
 function openAISettings(after) {
   aiAfterSave = after || null;
-  aiDraft = Object.assign({}, settings.ai);
-  $('aiKey').value = aiDraft.key || '';
+  aiDraft = Object.assign({}, settings.ai, { keys: Object.assign({}, settings.ai.keys) });
+  if (aiDraft.key && !aiDraft.keys[aiDraft.provider]) aiDraft.keys[aiDraft.provider] = aiDraft.key;
   renderAIProvider();
   $('aiModal').classList.remove('hidden');
 }
@@ -1667,18 +1670,21 @@ function renderAIProvider() {
     const b = document.createElement('button');
     b.textContent = v.label;
     b.className = k === aiDraft.provider ? 'active' : '';
-    b.onclick = () => { aiDraft.provider = k; aiDraft.model = ''; renderAIProvider(); };
+    b.onclick = () => { aiDraft.keys[aiDraft.provider] = $('aiKey').value.trim(); aiDraft.provider = k; aiDraft.model = ''; renderAIProvider(); };
     box.appendChild(b);
   });
   const pv = AI_PROVIDERS[aiDraft.provider];
   $('aiHelp').textContent = pv.help;
+  $('aiKey').value = aiDraft.keys[aiDraft.provider] || '';
   $('aiModel').value = aiDraft.model || pv.model;
 }
 $('aiCancel').onclick = () => { $('aiModal').classList.add('hidden'); aiAfterSave = null; };
 $('aiSave').onclick = () => {
   const pv = AI_PROVIDERS[aiDraft.provider];
   const model = $('aiModel').value.trim();
-  settings.ai = { provider: aiDraft.provider, key: $('aiKey').value.trim(), model: model === pv.model ? '' : model };
+  const key = $('aiKey').value.trim();
+  aiDraft.keys[aiDraft.provider] = key;
+  settings.ai = { provider: aiDraft.provider, key, model: model === pv.model ? '' : model, keys: aiDraft.keys };
   saveSettings();
   $('aiModal').classList.add('hidden');
   const fn = aiAfterSave; aiAfterSave = null;
@@ -1705,6 +1711,18 @@ async function cropRegion(p, region) {
 async function askAI(b64) {
   const ai = settings.ai, pv = AI_PROVIDERS[ai.provider], model = ai.model || pv.model;
   let res, data;
+  if (ai.provider === 'groq') {
+    try { return await groqCall(model, b64, ai.key); }
+    catch (e) {
+      if (!/decommissioned|not found|does not exist|not supported|deprecated|404|image|vision|multimodal/i.test(e.message)) throw e;
+      const m = await pickGroqModel(ai.key, model).catch(() => null);
+      if (!m) throw e;
+      const out = await groqCall(m, b64, ai.key);
+      settings.ai.model = m; saveSettings();
+      toast('עברתי אוטומטית למודל ' + m, 3000);
+      return out;
+    }
+  }
   if (ai.provider === 'claude') {
     res = await fetchT('https://api.anthropic.com/v1/messages', 60000, {
       method: 'POST',
@@ -1736,6 +1754,26 @@ async function askAI(b64) {
     }
     throw e;
   }
+}
+async function groqCall(model, b64, key) {
+  const res = await fetchT('https://api.groq.com/openai/v1/chat/completions', 60000, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'authorization': 'Bearer ' + key },
+    body: JSON.stringify({ model, max_tokens: 1200, temperature: 0.2, messages: [{ role: 'user', content: [
+      { type: 'text', text: AI_PROMPT },
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b64 } } ] }] })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data.error && data.error.message) || ('Groq ' + res.status));
+  return (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
+}
+// Groq retires models often — find another one that can look at images
+async function pickGroqModel(key, failed) {
+  const d = await fetchT('https://api.groq.com/openai/v1/models', 15000, { headers: { 'authorization': 'Bearer ' + key } }).then(r => r.json());
+  const ids = (d.data || []).filter(m => m.active !== false).map(m => m.id).filter(id => id !== failed);
+  const vision = ids.filter(id => /llama-4|vision|scout|maverick|vl\b|-vl|pixtral|gemma-3/i.test(id) && !/guard|whisper|tts|prompt/i.test(id));
+  vision.sort((a, b) => (/maverick/.test(b) - /maverick/.test(a)) || b.localeCompare(a));
+  return vision[0] || null;
 }
 async function geminiCall(model, b64, key) {
   const res = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, 60000, {
