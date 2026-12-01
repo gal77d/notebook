@@ -294,7 +294,7 @@
 (() => {
 'use strict';
 
-const VERSION = '1.7';
+const VERSION = '1.8';
 
 /* ================= Constants ================= */
 const W = 1000, H = 1414;               // logical page size (A4 ratio)
@@ -1647,7 +1647,7 @@ $('photoFile').onchange = $('cameraFile').onchange = async e => {
 
 /* ================= AI answers ================= */
 const AI_PROVIDERS = {
-  gemini: { label: 'Gemini (חינם)', model: 'gemini-2.5-flash',
+  gemini: { label: 'Gemini (חינם)', model: 'gemini-flash-latest',
             help: 'מפתח חינמי: aistudio.google.com/apikey ← Create API key' },
   claude: { label: 'Claude', model: 'claude-sonnet-5-5',
             help: 'מפתח: console.anthropic.com ← API Keys (בתשלום לפי שימוש)' }
@@ -1718,15 +1718,47 @@ async function askAI(b64) {
     if (!res.ok) throw new Error((data.error && data.error.message) || ('Claude ' + res.status));
     return (data.content || []).filter(x => x.type === 'text').map(x => x.text).join('\n');
   }
-  res = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(ai.key)}`, 60000, {
+  try {
+    return await geminiCall(model, b64, ai.key);
+  } catch (e) {
+    // Google retires old models. Find a working one by itself and remember it.
+    if (!/no longer available|not found|not supported|deprecated|retired|404/i.test(e.message)) throw e;
+    const suggested = (e.message.match(/models\/([\w.\-]+)/g) || []).map(x => x.replace('models/', '').replace(/[.\-]+$/, ''))
+      .filter(n => n !== model);
+    const candidates = [...new Set([...suggested, await pickGeminiModel(ai.key).catch(() => null)].filter(Boolean))];
+    for (const m of candidates) {
+      try {
+        const out = await geminiCall(m, b64, ai.key);
+        settings.ai.model = m; saveSettings();
+        toast('עברתי אוטומטית למודל ' + m, 3000);
+        return out;
+      } catch (e2) { if (!/no longer available|not found|not supported|deprecated|retired|404/i.test(e2.message)) throw e2; }
+    }
+    throw e;
+  }
+}
+async function geminiCall(model, b64, key) {
+  const res = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, 60000, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ contents: [{ parts: [ { text: AI_PROMPT }, { inline_data: { mime_type: 'image/jpeg', data: b64 } } ] }] })
   });
-  data = await res.json().catch(() => ({}));
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data.error && data.error.message) || ('Gemini ' + res.status));
   const parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
   return parts.map(x => x.text || '').join('\n');
+}
+// asks Google which models this key can use and picks the newest "flash" one
+async function pickGeminiModel(key) {
+  const d = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${encodeURIComponent(key)}`, 15000).then(r => r.json());
+  const names = (d.models || [])
+    .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map(m => m.name.replace('models/', ''))
+    .filter(n => /^gemini-/.test(n) && !/(tts|image|embed|audio|live|robotics|computer|learnlm|exp)/i.test(n));
+  const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
+  const score = n => (/flash/.test(n) && !/lite/.test(n) ? 2 : /lite/.test(n) ? 0 : 1) * 1000 + ver(n) * 10 + (/preview/.test(n) ? 0 : 1);
+  names.sort((a, b) => score(b) - score(a));
+  return names[0] || null;
 }
 function cleanAnswer(t) {
   return t.replace(/\*\*|__|`/g, '').replace(/^#+\s*/gm, '').replace(/^\s*[*-]\s+/gm, '• ').replace(/\$/g, '')
@@ -1774,7 +1806,7 @@ async function answerSelection() {
     const m = String(e && e.message || e);
     if (/api key|API_KEY|invalid x-api-key|401|403|PERMISSION/i.test(m)) { toast('המפתח לא תקין, בדוק אותו בהגדרות', 4000); openAISettings(); }
     else if (/tainted|insecure|SecurityError/i.test(m)) toast('יש באזור תמונה מקושרת שאי אפשר לשלוח. נסה בלי התמונה.', 4000);
-    else toast('לא הצלחתי לקבל תשובה: ' + m.slice(0, 120), 5000);
+    else toast('לא הצלחתי לקבל תשובה: ' + m.slice(0, 300), 7000);
   } finally { aiBusy = false; }
 }
 
