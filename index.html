@@ -208,6 +208,7 @@
   <button id="mPageType"><span>סוג הדף הזה (חלק / שורות…)</span><span>▦</span></button>
   <button id="mSettings"><span>הגדרות מחברת</span><span>⚙︎</span></button>
   <button id="mExport"><span>ייצוא העמוד כתמונה</span><span>⤴︎</span></button>
+  <button id="mAI"><span>הגדרות תשובות AI</span><span>✨</span></button>
   <button id="mPrint"><span>שמירת כל המחברת כ-PDF</span><span>⎙</span></button>
   <button id="mZoom"><span>איפוס זום</span><span>⤢</span></button>
   <hr>
@@ -257,6 +258,22 @@
   </div>
 </div>
 
+<!-- ===== AI settings ===== -->
+<div id="aiModal" class="modal hidden">
+  <div class="sheet">
+    <h2>תשובות AI ✨</h2>
+    <div class="muted">מקיפים שאלה עם הלאסו ולוחצים "תשובה". בשביל זה צריך מפתח API (חד-פעמי). המפתח נשמר רק באייפד שלך.</div>
+    <label>ספק</label>
+    <div class="seg" id="aiProvider"></div>
+    <div class="muted" id="aiHelp"></div>
+    <label>מפתח API</label>
+    <input type="text" id="aiKey" placeholder="הדבק כאן את המפתח" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label>מודל</label>
+    <input type="text" id="aiModel" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="row"><span class="grow"></span><button class="btn" id="aiCancel">ביטול</button><button class="btn primary" id="aiSave">שמירה</button></div>
+  </div>
+</div>
+
 <!-- ===== Image search results ===== -->
 <div id="imgModal" class="modal hidden">
   <div class="sheet wide">
@@ -277,7 +294,7 @@
 (() => {
 'use strict';
 
-const VERSION = '1.6';
+const VERSION = '1.7';
 
 /* ================= Constants ================= */
 const W = 1000, H = 1414;               // logical page size (A4 ratio)
@@ -864,7 +881,7 @@ function updateToolbar() {
   $('pencilToggle').classList.toggle('on', settings.pencilOnly);
   updateUndoButtons();
 }
-const TOOL_TIPS = { select: 'הקף עם העט כדי לבחור, ואז גרור להזזה', text: 'לחץ על הדף במקום שבו תרצה לכתוב' };
+const TOOL_TIPS = { select: 'הקף עם העט כדי לבחור · הקף שאלה ולחץ "✨ תשובה"', text: 'לחץ על הדף במקום שבו תרצה לכתוב' };
 document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => {
   settings.tool = b.dataset.tool; saveSettings(); updateToolbar();
   if (TOOL_TIPS[settings.tool]) toast(TOOL_TIPS[settings.tool]);
@@ -890,6 +907,7 @@ $('mPageType').onclick = () => { closeMenu(); openPagePicker('change', currentPa
 $('mSettings').onclick = () => { closeMenu(); openModal(current); };
 $('mExport').onclick = () => { closeMenu(); exportPage(); };
 $('mPrint').onclick = () => { closeMenu(); printNotebook(); };
+$('mAI').onclick = () => { closeMenu(); openAISettings(); };
 $('mZoom').onclick = () => { closeMenu(); zoom = 1; applySizes(); rerenderVisible(); };
 $('mClear').onclick = () => {
   closeMenu();
@@ -1094,7 +1112,7 @@ function itemBox(s) {
 function selItems() { return sel ? sel.p.strokes.filter(s => sel.ids.has(s.id)) : []; }
 function selBox() {
   const items = selItems();
-  if (!items.length) return null;
+  if (!items.length) return sel && sel.region ? sel.region.slice() : null;
   let b = [Infinity, Infinity, -Infinity, -Infinity];
   items.forEach(s => { const q = itemBox(s); b = [Math.min(b[0], q[0]), Math.min(b[1], q[1]), Math.max(b[2], q[2]), Math.max(b[3], q[3])]; });
   return b;
@@ -1134,6 +1152,10 @@ function showSelection() {
   const bar = document.createElement('div'); bar.className = 'h-bar';
   bar.addEventListener('pointerdown', ev => ev.stopPropagation());
   const items = selItems();
+  const ask = document.createElement('button'); ask.textContent = '✨ תשובה';
+  ask.onclick = () => answerSelection();
+  bar.appendChild(ask);
+  if (!items.length) { rs.style.display = 'none'; el.append(rs, bar); sel.p.el.appendChild(el); return; }
   if (items.length === 1 && items[0].t === 'text') {
     const ed = document.createElement('button'); ed.textContent = 'עריכה';
     ed.onclick = () => editText(sel.p, items[0]);
@@ -1175,7 +1197,7 @@ function trySelectDown(e, allowLasso) {
   const pg = pageFromEvent(e);
   if (!pg) return false;
   const pt = toPage(e, pg);
-  if (sel && sel.p === pg) {
+  if (sel && sel.p === pg && sel.ids.size) {
     if (e.target.classList && e.target.classList.contains('h-resize')) return beginTransform(e, pg, pt, 'resize');
     const b = selBox();
     if (b && pt.x >= b[0] - 10 && pt.x <= b[2] + 10 && pt.y >= b[1] - 10 && pt.y <= b[3] + 10) return beginTransform(e, pg, pt, 'move');
@@ -1199,6 +1221,7 @@ function beginTransform(e, pg, pt, mode) {
     return cloneItem(s);                         // copies, so undo keeps the old version
   });
   drag = { id: e.pointerId, p: pg, mode, start: pt, orig, box: selBox(), moved: false, touch: e.pointerType === 'touch' };
+  if (sel.ids.size) sel.region = null;
   try { scroller.setPointerCapture(e.pointerId); } catch (err) {}
   showSelection();
   return true;
@@ -1255,7 +1278,13 @@ function endDrag() {
       });
     }
     renderPage(d.p);
-    sel = ids.size ? { p: d.p, ids } : null;
+    let region = null;
+    if (poly.length >= 6) {
+      const xs = poly.filter((v, i) => i % 2 === 0), ys = poly.filter((v, i) => i % 2 === 1);
+      region = [Math.max(0, Math.min(...xs)), Math.max(0, Math.min(...ys)), Math.min(W, Math.max(...xs)), Math.min(H, Math.max(...ys))];
+      if (region[2] - region[0] < 20 || region[3] - region[1] < 20) region = null;
+    }
+    sel = (ids.size || region) ? { p: d.p, ids, region } : null;
     showSelection();
     return;
   }
@@ -1449,10 +1478,10 @@ window.addEventListener('resize', () => {
 });
 
 /* ================= Network helpers ================= */
-function fetchT(url, ms = 9000) {
+function fetchT(url, ms = 9000, opts = {}) {
   const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const t = setTimeout(() => ctl && ctl.abort(), ms);
-  return fetch(url, ctl ? { signal: ctl.signal } : {}).finally(() => clearTimeout(t));
+  return fetch(url, Object.assign({}, opts, ctl ? { signal: ctl.signal } : {})).finally(() => clearTimeout(t));
 }
 // JSONP: works even when a site does not allow normal cross-site requests
 function jsonp(url, ms = 9000) {
@@ -1615,6 +1644,139 @@ $('photoFile').onchange = $('cameraFile').onchange = async e => {
   catch (err) { toast('לא הצלחתי לפתוח את התמונה'); }
   finally { URL.revokeObjectURL(obj); }
 };
+
+/* ================= AI answers ================= */
+const AI_PROVIDERS = {
+  gemini: { label: 'Gemini (חינם)', model: 'gemini-2.5-flash',
+            help: 'מפתח חינמי: aistudio.google.com/apikey ← Create API key' },
+  claude: { label: 'Claude', model: 'claude-sonnet-5-5',
+            help: 'מפתח: console.anthropic.com ← API Keys (בתשלום לפי שימוש)' }
+};
+settings.ai = Object.assign({ provider: 'gemini', key: '', model: '' }, settings.ai || {});
+let aiDraft = null, aiAfterSave = null;
+function openAISettings(after) {
+  aiAfterSave = after || null;
+  aiDraft = Object.assign({}, settings.ai);
+  $('aiKey').value = aiDraft.key || '';
+  renderAIProvider();
+  $('aiModal').classList.remove('hidden');
+}
+function renderAIProvider() {
+  const box = $('aiProvider'); box.innerHTML = '';
+  Object.entries(AI_PROVIDERS).forEach(([k, v]) => {
+    const b = document.createElement('button');
+    b.textContent = v.label;
+    b.className = k === aiDraft.provider ? 'active' : '';
+    b.onclick = () => { aiDraft.provider = k; aiDraft.model = ''; renderAIProvider(); };
+    box.appendChild(b);
+  });
+  const pv = AI_PROVIDERS[aiDraft.provider];
+  $('aiHelp').textContent = pv.help;
+  $('aiModel').value = aiDraft.model || pv.model;
+}
+$('aiCancel').onclick = () => { $('aiModal').classList.add('hidden'); aiAfterSave = null; };
+$('aiSave').onclick = () => {
+  const pv = AI_PROVIDERS[aiDraft.provider];
+  const model = $('aiModel').value.trim();
+  settings.ai = { provider: aiDraft.provider, key: $('aiKey').value.trim(), model: model === pv.model ? '' : model };
+  saveSettings();
+  $('aiModal').classList.add('hidden');
+  const fn = aiAfterSave; aiAfterSave = null;
+  if (fn && settings.ai.key) fn();
+};
+
+const AI_PROMPT = 'בתמונה יש שאלה או תרגיל (אולי בכתב יד). פתור/ענה. ' +
+  'כתוב בשפה שבה השאלה כתובה. שורה ראשונה: התשובה הסופית. אחר כך הסבר קצר של 2-5 שורות. ' +
+  'טקסט רגיל בלבד, בלי Markdown, בלי כוכביות, בלי סולמיות ובלי LaTeX. ' +
+  'אם אין בתמונה שאלה, כתוב בקצרה מה כתוב בה.';
+
+async function cropRegion(p, region) {
+  const scale = 2, pad = 16;
+  const full = await renderPageImage(p, scale);
+  const x0 = Math.max(0, region[0] - pad), y0 = Math.max(0, region[1] - pad);
+  const x1 = Math.min(W, region[2] + pad), y1 = Math.min(H, region[3] + pad);
+  let cw = (x1 - x0) * scale, ch = (y1 - y0) * scale;
+  const k = Math.min(1, 1600 / Math.max(cw, ch));
+  const c = document.createElement('canvas');
+  c.width = Math.round(cw * k); c.height = Math.round(ch * k);
+  c.getContext('2d').drawImage(full, x0 * scale, y0 * scale, cw, ch, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.9).split(',')[1];     // throws if a linked (online-only) image is inside
+}
+async function askAI(b64) {
+  const ai = settings.ai, pv = AI_PROVIDERS[ai.provider], model = ai.model || pv.model;
+  let res, data;
+  if (ai.provider === 'claude') {
+    res = await fetchT('https://api.anthropic.com/v1/messages', 60000, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': ai.key, 'anthropic-version': '2023-06-01',
+                 'anthropic-dangerous-direct-browser-access': 'true' },
+      body: JSON.stringify({ model, max_tokens: 1200, messages: [{ role: 'user', content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } },
+        { type: 'text', text: AI_PROMPT } ] }] })
+    });
+    data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((data.error && data.error.message) || ('Claude ' + res.status));
+    return (data.content || []).filter(x => x.type === 'text').map(x => x.text).join('\n');
+  }
+  res = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(ai.key)}`, 60000, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts: [ { text: AI_PROMPT }, { inline_data: { mime_type: 'image/jpeg', data: b64 } } ] }] })
+  });
+  data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data.error && data.error.message) || ('Gemini ' + res.status));
+  const parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
+  return parts.map(x => x.text || '').join('\n');
+}
+function cleanAnswer(t) {
+  return t.replace(/\*\*|__|`/g, '').replace(/^#+\s*/gm, '').replace(/^\s*[*-]\s+/gm, '• ').replace(/\$/g, '')
+          .replace(/\n{3,}/g, '\n\n').trim();
+}
+function wrapText(text, size, maxW) {
+  mctx.font = textFont({ size });
+  return text.split('\n').map(par => {
+    const words = par.split(' '), lines = [];
+    let cur = '';
+    for (const w of words) {
+      const t = cur ? cur + ' ' + w : w;
+      if (mctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+    }
+    lines.push(cur);
+    return lines.join('\n');
+  }).join('\n');
+}
+let aiBusy = false;
+async function answerSelection() {
+  if (!sel || aiBusy) return;
+  if (!settings.ai.key) { openAISettings(answerSelection); return; }
+  const p = sel.p, region = selBox();
+  if (!region) return;
+  aiBusy = true;
+  toast('✨ חושב על התשובה…', 60000);
+  try {
+    const b64 = await cropRegion(p, region);
+    const raw = await askAI(b64);
+    const text = cleanAnswer(raw || '');
+    if (!text) throw new Error('לא התקבלה תשובה');
+    const size = 28, maxW = W - 100;
+    const s = { t: 'text', id: uid(), text: wrapText(text, size, maxW), x: 50, y: region[3] + 18, size, c: '#1f4fd1' };
+    let b = textBox(s);
+    const w = b[2] - b[0], h = b[3] - b[1];
+    s.x = hasHebrew(text) ? Math.max(20, Math.min(region[2], W - 40) - w) : Math.max(20, Math.min(region[0], W - 40 - w));
+    s.y = clamp(s.y, 10, Math.max(10, H - h - 10));
+    s.b = textBox(s);
+    lastPage = p; pushUndo(p);
+    p.strokes.push(s);
+    renderPage(p); scheduleSave(p);
+    sel = { p, ids: new Set([s.id]) }; showSelection();
+    toast('נכתבה תשובה ✓ אפשר לגרור אותה');
+  } catch (e) {
+    const m = String(e && e.message || e);
+    if (/api key|API_KEY|invalid x-api-key|401|403|PERMISSION/i.test(m)) { toast('המפתח לא תקין, בדוק אותו בהגדרות', 4000); openAISettings(); }
+    else if (/tainted|insecure|SecurityError/i.test(m)) toast('יש באזור תמונה מקושרת שאי אפשר לשלוח. נסה בלי התמונה.', 4000);
+    else toast('לא הצלחתי לקבל תשובה: ' + m.slice(0, 120), 5000);
+  } finally { aiBusy = false; }
+}
 
 /* ================= Export / print / backup ================= */
 async function shareOrDownload(blob, name) {
