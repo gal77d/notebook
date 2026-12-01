@@ -107,6 +107,9 @@
   .seg{display:flex;gap:8px}
   .seg button{flex:1;padding:10px;border-radius:10px;border:2px solid var(--line);font-weight:600}
   .seg button.active{border-color:var(--accent);color:var(--accent)}
+  .chips{display:flex;flex-wrap:wrap;gap:8px}
+  .chips button{padding:7px 12px;border-radius:20px;background:#f1eee7;font-size:14px;font-weight:600}
+  .chips button:active{background:#e4dfd4}
   .row{display:flex;gap:10px;align-items:center;margin-top:14px}
   .grow{flex:1}
   .danger-btn{color:var(--danger);font-weight:600;padding:10px 4px}
@@ -162,6 +165,7 @@
 <div id="menu" class="hidden">
   <button id="mPencil"><span>ציור רק עם העט (אצבע גוללת)</span><span class="toggle" id="pencilToggle"></span></button>
   <hr>
+  <button id="mPageType"><span>סוג הדף הזה (חלק / שורות…)</span><span>▦</span></button>
   <button id="mSettings"><span>הגדרות מחברת</span><span>⚙︎</span></button>
   <button id="mExport"><span>ייצוא העמוד כתמונה</span><span>⤴︎</span></button>
   <button id="mZoom"><span>איפוס זום</span><span>⤢</span></button>
@@ -175,7 +179,8 @@
   <div class="sheet">
     <h2 id="mTitle">מחברת חדשה</h2>
     <label>שם</label>
-    <input type="text" id="mName" maxlength="40" placeholder="למשל: פיזיקה">
+    <input type="text" id="mName" maxlength="40" placeholder="למשל: מדעים">
+    <div class="chips" id="mChips"></div>
     <label>צבע כריכה</label>
     <div class="swatches" id="mCovers"></div>
     <label>סוג דף</label>
@@ -187,6 +192,19 @@
       <span class="grow"></span>
       <button class="btn" id="mCancel">ביטול</button>
       <button class="btn primary" id="mOk">צור</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== Page type picker ===== -->
+<div id="pageModal" class="modal hidden">
+  <div class="sheet">
+    <h2 id="pTitle">עמוד חדש</h2>
+    <label>סוג הדף</label>
+    <div class="templates" id="pTemplates"></div>
+    <div class="row">
+      <span class="grow"></span>
+      <button class="btn" id="pCancel">ביטול</button>
     </div>
   </div>
 </div>
@@ -203,7 +221,8 @@ const MAX_PX = 2200;                    // max canvas pixel width (memory safety
 const COVERS = ['#2f4858','#e76f51','#2a9d8f','#e9c46a','#6d597a','#264653','#f4a261','#8d99ae','#d62828','#118ab2','#3a5a40','#1d1d1f'];
 const INKS = ['#1b1b1f','#1f4fd1','#d62828','#1f9d6b','#f08c00','#7b2cbf'];
 const HLS = ['#ffe600','#7dff6a','#ff7ad9','#6ad7ff','#ffb347'];
-const TEMPLATES = [['blank','ריק'],['lined','שורות'],['grid','משבצות'],['dots','נקודות']];
+const TEMPLATES = [['blank','חלק'],['lined','שורות'],['grid','משבצות'],['dots','נקודות']];
+const SUBJECTS = ['מדעים','מתמטיקה','אנגלית','עברית','היסטוריה','פיזיקה','תנ"ך','רעיונות'];
 const PAPERS = [['white','לבן'],['cream','שמנת']];
 
 const $ = id => document.getElementById(id);
@@ -324,6 +343,14 @@ function openModal(nb) {
   $('mOk').textContent = nb ? 'שמירה' : 'צור';
   $('mDelete').classList.toggle('hidden', !nb);
   $('mName').value = mState.name;
+  const chips = $('mChips'); chips.innerHTML = '';
+  chips.classList.toggle('hidden', !!nb);
+  SUBJECTS.forEach(sub => {
+    const b = document.createElement('button');
+    b.textContent = sub;
+    b.onclick = () => { $('mName').value = sub; };
+    chips.appendChild(b);
+  });
   renderModalOptions();
   $('modal').classList.remove('hidden');
   if (!nb) setTimeout(() => $('mName').focus(), 50);
@@ -387,7 +414,7 @@ async function openNotebook(nb) {
   pages = [];
   for (const pid of nb.pageIds) {
     const p = (await DB.get('pages', pid)) || { id: pid, strokes: [] };
-    pages.push({ id: p.id, strokes: p.strokes || [], undo: [], redo: [] });
+    pages.push({ id: p.id, strokes: p.strokes || [], tpl: p.tpl || null, undo: [], redo: [] });
   }
   lastPage = pages[0] || null;
   zoom = 1;
@@ -441,7 +468,7 @@ function buildPages() {
   const add = document.createElement('button');
   add.className = 'add-page';
   add.textContent = '+ עמוד חדש';
-  add.onclick = () => addPage(pages.length - 1);
+  add.onclick = () => openPagePicker('add', pages.length - 1);
   wrap.appendChild(add);
   applySizes();
   updateIndicator();
@@ -482,19 +509,45 @@ function updateIndicator() {
 }
 $('scroller').addEventListener('scroll', updateIndicator, { passive: true });
 
-async function addPage(afterIndex) {
-  const p = { id: uid(), strokes: [], undo: [], redo: [] };
+async function addPage(afterIndex, tpl) {
+  const p = { id: uid(), strokes: [], tpl: tpl || null, undo: [], redo: [] };
   pages.splice(afterIndex + 1, 0, p);
   current.pageIds.splice(afterIndex + 1, 0, p.id);
   current.updated = Date.now();
-  await DB.put('pages', { id: p.id, strokes: [] });
+  await DB.put('pages', { id: p.id, strokes: [], tpl: p.tpl });
   await DB.put('notebooks', current);
   buildPages();
   requestAnimationFrame(() => { $('scroller').scrollTop = p.el.offsetTop - 20; updateIndicator(); });
   lastPage = p;
   updateUndoButtons();
 }
-$('addPageBtn').onclick = () => addPage(currentPageIndex());
+$('addPageBtn').onclick = () => openPagePicker('add', currentPageIndex());
+
+/* --- page type picker (new page / change this page) --- */
+let picker = null;
+function openPagePicker(mode, index) {
+  picker = { mode, index };
+  const cur = mode === 'change' ? (pages[index].tpl || current.template) : (pages[index] ? (pages[index].tpl || current.template) : current.template);
+  $('pTitle').textContent = mode === 'add' ? 'עמוד חדש' : `סוג דף לעמוד ${index + 1}`;
+  const tp = $('pTemplates'); tp.innerHTML = '';
+  TEMPLATES.forEach(([k, label]) => {
+    const b = document.createElement('button');
+    b.className = 'tpl ' + k + (k === cur ? ' active' : '');
+    b.innerHTML = `<span>${label}</span>`;
+    b.onclick = () => choosePageType(k);
+    tp.appendChild(b);
+  });
+  $('pageModal').classList.remove('hidden');
+}
+function closePagePicker() { $('pageModal').classList.add('hidden'); picker = null; }
+async function choosePageType(k) {
+  const pk = picker; closePagePicker();
+  if (!pk) return;
+  if (pk.mode === 'add') { await addPage(pk.index, k); toast('נוסף עמוד ' + TEMPLATES.find(t => t[0] === k)[1]); }
+  else { const p = pages[pk.index]; p.tpl = k; renderPage(p); scheduleSave(p); }
+}
+$('pCancel').onclick = closePagePicker;
+$('pageModal').addEventListener('pointerdown', e => { if (e.target.id === 'pageModal') closePagePicker(); });
 
 async function deletePage() {
   const i = currentPageIndex(), p = pages[i];
@@ -524,21 +577,22 @@ function pctx(p) {
   return ctx;
 }
 function line(ctx, x1, y1, x2, y2) { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
-function drawTemplate(ctx, nb) {
+function drawTemplate(ctx, nb, pageTpl) {
+  const tpl = pageTpl || nb.template;
   ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   ctx.fillStyle = nb.paper === 'cream' ? '#fbf6ea' : '#ffffff';
   ctx.fillRect(0, 0, W, H);
   ctx.save();
-  if (nb.template === 'lined') {
+  if (tpl === 'lined') {
     ctx.strokeStyle = '#c9d6ea'; ctx.lineWidth = 1.6;
     for (let y = 150; y < H - 50; y += 46) line(ctx, 40, y, W - 40, y);
     ctx.strokeStyle = '#f0b4b4'; ctx.lineWidth = 1.6;
     line(ctx, W - 110, 0, W - 110, H);
-  } else if (nb.template === 'grid') {
+  } else if (tpl === 'grid') {
     ctx.strokeStyle = '#e2e6ed'; ctx.lineWidth = 1.2;
     for (let x = 40; x < W; x += 40) line(ctx, x, 0, x, H);
     for (let y = 40; y < H; y += 40) line(ctx, 0, y, W, y);
-  } else if (nb.template === 'dots') {
+  } else if (tpl === 'dots') {
     ctx.fillStyle = '#bcc3cf';
     for (let y = 40; y < H; y += 40) for (let x = 40; x < W; x += 40) { ctx.beginPath(); ctx.arc(x, y, 2.2, 0, 6.3); ctx.fill(); }
   }
@@ -589,7 +643,7 @@ function drawStroke(ctx, s) {
 function renderPage(p) {
   if (!p.visible || !p.canvas || p.canvas.width < 2) return;
   const ctx = pctx(p);
-  drawTemplate(ctx, current);
+  drawTemplate(ctx, current, p.tpl);
   for (const s of p.strokes) drawStroke(ctx, s);
 }
 function bbox(s) {
@@ -608,7 +662,7 @@ function scheduleSave(p) {
 }
 function savePageNow(p) {
   saveTimers.delete(p.id);
-  DB.put('pages', { id: p.id, strokes: p.strokes }).then(flashSaved).catch(() => toast('שגיאה בשמירה!'));
+  DB.put('pages', { id: p.id, strokes: p.strokes, tpl: p.tpl || null }).then(flashSaved).catch(() => toast('שגיאה בשמירה!'));
   if (current) DB.put('notebooks', current);
 }
 function flushSaves() {
@@ -688,6 +742,7 @@ $('mPencil').onclick = () => {
   toast(settings.pencilOnly ? 'רק העט מצייר, אצבע גוללת' : 'גם אצבע מציירת (גלילה בשתי אצבעות)');
 };
 $('mSettings').onclick = () => { closeMenu(); openModal(current); };
+$('mPageType').onclick = () => { closeMenu(); openPagePicker('change', currentPageIndex()); };
 $('mExport').onclick = () => { closeMenu(); exportPage(); };
 $('mZoom').onclick = () => { closeMenu(); zoom = 1; applySizes(); rerenderVisible(); };
 $('mClear').onclick = () => {
@@ -954,7 +1009,7 @@ function exportPage() {
   c.width = W * 2; c.height = H * 2;
   const ctx = c.getContext('2d');
   ctx.setTransform(2, 0, 0, 2, 0, 0);
-  drawTemplate(ctx, current);
+  drawTemplate(ctx, current, p.tpl);
   p.strokes.forEach(s => drawStroke(ctx, s));
   c.toBlob(b => shareOrDownload(b, `${current.name}-${i + 1}.png`), 'image/png');
 }
