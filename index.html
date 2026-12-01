@@ -135,6 +135,35 @@
     font-size:14px;z-index:50;opacity:0;transition:opacity .25s;pointer-events:none;text-align:center;max-width:90vw}
   #toast.show{opacity:1}
   #printArea{display:none}
+  /* study: flashcards & quiz */
+  .study{max-width:620px;min-height:60vh;overflow-y:auto}
+  .study .page-chips{display:flex;flex-wrap:wrap;gap:6px;max-height:140px;overflow-y:auto}
+  .study .page-chips button{min-width:42px;padding:8px 10px;border-radius:10px;border:2px solid var(--line);font-weight:700}
+  .study .page-chips button.on{border-color:var(--accent);background:#eaf1ff;color:var(--accent)}
+  .deck{display:flex;align-items:center;gap:8px;padding:12px;border-radius:12px;background:#f6f3ec}
+  .deck .dname{flex:1;font-weight:700}
+  .deck button{padding:8px 12px;border-radius:10px;background:#fff;font-weight:600;font-size:14px}
+  .deck .x{color:var(--danger)}
+  .flash{perspective:1200px;height:min(46vh,360px);cursor:pointer}
+  .flash-inner{position:relative;width:100%;height:100%;transition:transform .45s;transform-style:preserve-3d}
+  .flash.flipped .flash-inner{transform:rotateY(180deg)}
+  .face{position:absolute;inset:0;backface-visibility:hidden;-webkit-backface-visibility:hidden;border-radius:18px;padding:26px;
+    display:flex;align-items:center;justify-content:center;text-align:center;font-size:22px;font-weight:600;line-height:1.45;overflow:auto;
+    box-shadow:0 4px 18px rgba(0,0,0,.12);white-space:pre-wrap;-webkit-user-select:text;user-select:text}
+  .face.front{background:#fffdf6;border:2px solid #efe6cc}
+  .face.back{background:#eef5ff;border:2px solid #cfe0ff;transform:rotateY(180deg)}
+  .face small{position:absolute;top:12px;left:0;right:0;font-size:12px;color:var(--muted);font-weight:600}
+  .study .nav{display:flex;gap:8px;align-items:center;justify-content:center}
+  .study .count{font-weight:700;min-width:70px;text-align:center}
+  .q-text{font-size:21px;font-weight:700;line-height:1.45;white-space:pre-wrap;padding:6px 2px}
+  .opts{display:flex;flex-direction:column;gap:8px}
+  .opts button{padding:14px 16px;border-radius:12px;border:2px solid var(--line);text-align:right;font-size:17px;font-weight:600;background:#fff}
+  .opts button.right{border-color:#2a9d6a;background:#e8f7ef}
+  .opts button.wrong{border-color:var(--danger);background:#fdecec}
+  .bar-prog{height:6px;border-radius:3px;background:#eee;overflow:hidden}
+  .bar-prog div{height:100%;background:var(--accent);transition:width .3s}
+  .score{font-size:44px;font-weight:800;text-align:center}
+  .score,.study .count,.pill{direction:ltr;unicode-bidi:isolate}
   @media (max-width:700px){ .title{max-width:110px} #size{width:70px} .search input{width:90px} #library{padding-left:18px;padding-right:18px}
     .grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:22px 16px} }
   @media print{
@@ -179,6 +208,7 @@
         <button class="icon" id="undoBtn" title="בטל"><svg viewBox="0 0 24 24"><path d="M20 9H9a5 5 0 0 0 0 10h6"/><path d="M16 5l4 4-4 4"/></svg></button>
         <button class="icon" id="redoBtn" title="בצע שוב"><svg viewBox="0 0 24 24"><path d="M4 9h11a5 5 0 0 1 0 10H9"/><path d="M8 5L4 9l4 4"/></svg></button>
       </div>
+      <button class="icon" id="studyBtn" title="כרטיסיות ובוחן"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-3"/><path d="M7.5 12.5h4M7.5 15.5h3"/></svg></button>
       <button class="icon" id="addPageBtn" title="עמוד חדש"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M12.5 10v6M9.5 13h6"/></svg></button>
       <button class="icon" id="menuBtn" title="עוד"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
     </div>
@@ -258,6 +288,11 @@
   </div>
 </div>
 
+<!-- ===== Study: flashcards & quiz ===== -->
+<div id="studyModal" class="modal hidden">
+  <div class="sheet study" id="studySheet"></div>
+</div>
+
 <!-- ===== AI settings ===== -->
 <div id="aiModal" class="modal hidden">
   <div class="sheet">
@@ -294,7 +329,7 @@
 (() => {
 'use strict';
 
-const VERSION = '1.10';
+const VERSION = '1.11';
 
 /* ================= Constants ================= */
 const W = 1000, H = 1414;               // logical page size (A4 ratio)
@@ -1691,10 +1726,12 @@ $('aiSave').onclick = () => {
   if (fn && settings.ai.key) fn();
 };
 
-const AI_PROMPT = 'בתמונה יש שאלה או תרגיל (אולי בכתב יד). פתור/ענה. ' +
-  'כתוב בשפה שבה השאלה כתובה. שורה ראשונה: התשובה הסופית. אחר כך הסבר קצר של 2-5 שורות. ' +
-  'טקסט רגיל בלבד, בלי Markdown, בלי כוכביות, בלי סולמיות ובלי LaTeX. ' +
-  'אם אין בתמונה שאלה, כתוב בקצרה מה כתוב בה.';
+const AI_PROMPT = 'The image shows a question or exercise from a student notebook (maybe handwritten). Solve it.\n' +
+  'Write ONLY the solution steps and the final answer. No introduction, no explanations, no sentences like "the answer is".\n' +
+  'Math / physics / any calculation: write only the calculation steps (equations and numbers), one step per line, ' +
+  'and the last line is the final result. Use no words at all, in any language.\n' +
+  'A question that is not a calculation: give only a short answer, in the same language as the question.\n' +
+  'Plain text only: no Markdown, no LaTeX. Use symbols like x^2, √, ×, ÷, π, ≈.';
 
 async function cropRegion(p, region) {
   const scale = 2, pad = 16;
@@ -1708,11 +1745,13 @@ async function cropRegion(p, region) {
   c.getContext('2d').drawImage(full, x0 * scale, y0 * scale, cw, ch, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.9).split(',')[1];     // throws if a linked (online-only) image is inside
 }
-async function askAI(b64) {
+
+// images: array of base64 JPEGs. Returns the model's text.
+async function askAI(images, prompt, maxTokens) {
   const ai = settings.ai, pv = AI_PROVIDERS[ai.provider], model = ai.model || pv.model;
-  let res, data;
+  prompt = prompt || AI_PROMPT; maxTokens = maxTokens || 1200;
   if (ai.provider === 'groq') {
-    try { return await groqCall(model, b64, ai.key); }
+    try { return await groqCall(model, images, prompt, maxTokens, ai.key); }
     catch (e) {
       if (/invalid api key|401|unauthorized/i.test(e.message)) throw e;
       // the model is gone or can't see images → try the other models this key has, one by one
@@ -1721,7 +1760,7 @@ async function askAI(b64) {
       toast('✨ מחפש מודל שעובד…', 30000);
       for (const m of candidates) {
         try {
-          const out = await groqCall(m, b64, ai.key);
+          const out = await groqCall(m, images, prompt, maxTokens, ai.key);
           settings.ai.model = m; saveSettings();
           toast('עברתי אוטומטית למודל ' + m, 3000);
           return out;
@@ -1733,20 +1772,20 @@ async function askAI(b64) {
     }
   }
   if (ai.provider === 'claude') {
-    res = await fetchT('https://api.anthropic.com/v1/messages', 60000, {
+    const res = await fetchT('https://api.anthropic.com/v1/messages', 90000, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': ai.key, 'anthropic-version': '2023-06-01',
                  'anthropic-dangerous-direct-browser-access': 'true' },
-      body: JSON.stringify({ model, max_tokens: 1200, messages: [{ role: 'user', content: [
-        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } },
-        { type: 'text', text: AI_PROMPT } ] }] })
+      body: JSON.stringify({ model, max_tokens: maxTokens, messages: [{ role: 'user', content: [
+        ...images.map(b => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b } })),
+        { type: 'text', text: prompt } ] }] })
     });
-    data = await res.json().catch(() => ({}));
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error((data.error && data.error.message) || ('Claude ' + res.status));
     return (data.content || []).filter(x => x.type === 'text').map(x => x.text).join('\n');
   }
   try {
-    return await geminiCall(model, b64, ai.key);
+    return await geminiCall(model, images, prompt, maxTokens, ai.key);
   } catch (e) {
     // Google retires old models. Find a working one by itself and remember it.
     if (!/no longer available|not found|not supported|deprecated|retired|404/i.test(e.message)) throw e;
@@ -1755,7 +1794,7 @@ async function askAI(b64) {
     const candidates = [...new Set([...suggested, await pickGeminiModel(ai.key).catch(() => null)].filter(Boolean))];
     for (const m of candidates) {
       try {
-        const out = await geminiCall(m, b64, ai.key);
+        const out = await geminiCall(m, images, prompt, maxTokens, ai.key);
         settings.ai.model = m; saveSettings();
         toast('עברתי אוטומטית למודל ' + m, 3000);
         return out;
@@ -1764,13 +1803,13 @@ async function askAI(b64) {
     throw e;
   }
 }
-async function groqCall(model, b64, key) {
-  const res = await fetchT('https://api.groq.com/openai/v1/chat/completions', 60000, {
+async function groqCall(model, images, prompt, maxTokens, key) {
+  const res = await fetchT('https://api.groq.com/openai/v1/chat/completions', 90000, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'authorization': 'Bearer ' + key },
-    body: JSON.stringify({ model, max_tokens: 1200, temperature: 0.2, messages: [{ role: 'user', content: [
-      { type: 'text', text: AI_PROMPT },
-      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b64 } } ] }] })
+    body: JSON.stringify({ model, max_tokens: maxTokens, temperature: 0.2, messages: [{ role: 'user', content: [
+      { type: 'text', text: prompt },
+      ...images.map(b => ({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b } })) ] }] })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data.error && data.error.message) || ('Groq ' + res.status));
@@ -1788,11 +1827,12 @@ function rankGroqModels(ids) {
     + (/maverick/i.test(id) ? 5 : 0) + (/70b|120b|large|235b|405b/i.test(id) ? 3 : 0) + (/instant|8b|mini|small|1b|3b/i.test(id) ? -3 : 0);
   return ids.slice().sort((a, b) => score(b) - score(a));
 }
-async function geminiCall(model, b64, key) {
-  const res = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, 60000, {
+async function geminiCall(model, images, prompt, maxTokens, key) {
+  const res = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, 90000, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ contents: [{ parts: [ { text: AI_PROMPT }, { inline_data: { mime_type: 'image/jpeg', data: b64 } } ] }] })
+    body: JSON.stringify({ contents: [{ parts: [ { text: prompt },
+      ...images.map(b => ({ inline_data: { mime_type: 'image/jpeg', data: b } })) ] }] })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data.error && data.error.message) || ('Gemini ' + res.status));
@@ -1838,7 +1878,7 @@ async function answerSelection() {
   toast('✨ חושב על התשובה…', 60000);
   try {
     const b64 = await cropRegion(p, region);
-    const raw = await askAI(b64);
+    const raw = await askAI([b64]);
     const text = cleanAnswer(raw || '');
     if (!text) throw new Error('לא התקבלה תשובה');
     const size = 28, maxW = W - 100;
@@ -1859,6 +1899,225 @@ async function answerSelection() {
     else if (/tainted|insecure|SecurityError/i.test(m)) toast('יש באזור תמונה מקושרת שאי אפשר לשלוח. נסה בלי התמונה.', 4000);
     else toast('לא הצלחתי לקבל תשובה: ' + m.slice(0, 300), 7000);
   } finally { aiBusy = false; }
+}
+
+/* ================= Study: flashcards & quiz ================= */
+const STUDY_PROMPT = n =>
+  `These images are pages from a student's notebook (handwriting, typed text, pictures). Create ${n} study flashcards ` +
+  'that cover the most important facts, definitions, formulas and ideas on these pages. ' +
+  'Write the cards in the same language as the notes (Hebrew notes → Hebrew cards). Keep questions short and answers short (max ~15 words). ' +
+  'For every card also give 4 multiple-choice options: the correct answer plus 3 believable wrong answers, in random order. ' +
+  'Plain text only, no Markdown, no LaTeX. ' +
+  'Return ONLY a JSON array and nothing else, like: [{"q":"question","a":"answer","options":["...","...","...","..."],"correct":2}] ' +
+  'where "correct" is the index (0-3) of the right option.';
+
+let study = null;   // { view, deck, i, flipped, answers, pickPages, count }
+const sheet = () => $('studySheet');
+function openStudy() {
+  if (!current) return;
+  if (!current.decks) current.decks = [];
+  study = { view: 'home', pick: new Set([currentPageIndex()]), count: 10 };
+  $('studyModal').classList.remove('hidden');
+  renderStudy();
+}
+function closeStudy() { $('studyModal').classList.add('hidden'); study = null; }
+$('studyBtn').onclick = openStudy;
+$('studyModal').addEventListener('pointerdown', e => { if (e.target.id === 'studyModal') closeStudy(); });
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function headerRow(title, onBack) {
+  const r = el('div', 'row'); r.style.marginTop = '0';
+  const h = el('h2', 'grow', title);
+  const b = el('button', 'btn', onBack ? 'חזרה' : 'סגירה');
+  b.onclick = onBack || closeStudy;
+  r.append(h, b);
+  return r;
+}
+function renderStudy() {
+  const sh = sheet(); sh.innerHTML = '';
+  if (!study) return;
+  if (study.view === 'home') renderStudyHome(sh);
+  else if (study.view === 'cards') renderCards(sh);
+  else if (study.view === 'quiz') renderQuiz(sh);
+  else if (study.view === 'result') renderResult(sh);
+}
+
+function renderStudyHome(sh) {
+  sh.append(headerRow('כרטיסיות ובוחן'));
+  // saved decks
+  if (current.decks.length) {
+    sh.append(el('label', null, 'החפיסות שלך'));
+    [...current.decks].reverse().forEach(d => {
+      const row = el('div', 'deck');
+      row.append(el('div', 'dname', `${d.name} · ${d.cards.length} כרטיסיות`));
+      const c = el('button', null, 'כרטיסיות'); c.onclick = () => startCards(d);
+      const q = el('button', null, 'בוחן'); q.onclick = () => startQuiz(d);
+      const x = el('button', 'x', '✕'); x.onclick = async () => {
+        if (!confirm(`למחוק את "${d.name}"?`)) return;
+        current.decks = current.decks.filter(k => k !== d); await DB.put('notebooks', current); renderStudy();
+      };
+      row.append(c, q, x);
+      sh.append(row);
+    });
+  }
+  // create new
+  sh.append(el('label', null, 'חפיסה חדשה — מאילו עמודים?'));
+  const chips = el('div', 'page-chips');
+  pages.forEach((p, i) => {
+    const b = el('button', study.pick.has(i) ? 'on' : '', String(i + 1));
+    b.onclick = () => { study.pick.has(i) ? study.pick.delete(i) : study.pick.add(i); renderStudy(); };
+    chips.append(b);
+  });
+  const quick = el('div', 'chips');
+  const all = el('button', null, 'כל המחברת'); all.onclick = () => { study.pick = new Set(pages.map((_, i) => i)); renderStudy(); };
+  const cur = el('button', null, 'רק העמוד הנוכחי'); cur.onclick = () => { study.pick = new Set([currentPageIndex()]); renderStudy(); };
+  quick.append(cur, all);
+  sh.append(chips, quick);
+  sh.append(el('label', null, 'כמה כרטיסיות?'));
+  const seg = el('div', 'seg');
+  [5, 10, 15, 20].forEach(n => {
+    const b = el('button', study.count === n ? 'active' : '', String(n));
+    b.onclick = () => { study.count = n; renderStudy(); };
+    seg.append(b);
+  });
+  sh.append(seg);
+  const go = el('button', 'btn primary', '✨ צור כרטיסיות');
+  go.style.marginTop = '12px';
+  go.onclick = createDeck;
+  sh.append(go);
+  sh.append(el('div', 'muted', 'הכרטיסיות נשמרות בתוך המחברת, אפשר לחזור אליהן ולעשות בוחן מתי שרוצים.'));
+}
+
+function parseCards(text) {
+  const m = text.match(/\[[\s\S]*\]/);
+  if (!m) throw new Error('התשובה לא הייתה בפורמט הנכון, נסה שוב');
+  const arr = JSON.parse(m[0]);
+  return arr.filter(c => c && c.q && c.a).map(c => {
+    let options = Array.isArray(c.options) ? c.options.map(String).slice(0, 4) : [];
+    let correct = Number.isInteger(c.correct) ? c.correct : options.indexOf(c.a);
+    if (correct < 0 || correct >= options.length) { options = [String(c.a), ...options.filter(o => o !== c.a)].slice(0, 4); correct = 0; }
+    return { q: String(c.q), a: String(c.a), options, correct };
+  });
+}
+async function createDeck() {
+  if (!settings.ai.key) { openAISettings(() => { $('studyModal').classList.remove('hidden'); createDeck(); }); $('studyModal').classList.add('hidden'); return; }
+  let idx = [...study.pick].sort((a, b) => a - b).filter(i => pages[i] && pages[i].strokes.length);
+  if (!idx.length) { toast('העמודים שבחרת ריקים'); return; }
+  const maxPages = settings.ai.provider === 'groq' ? 5 : 10;
+  if (idx.length > maxPages) { toast(`אפשר עד ${maxPages} עמודים בפעם אחת, לקחתי את ${maxPages} הראשונים`, 3500); idx = idx.slice(0, maxPages); }
+  const sh = sheet(); sh.innerHTML = '';
+  sh.append(headerRow('יוצר כרטיסיות…'));
+  const st = el('div', 'muted', 'קורא את העמודים ומכין שאלות. זה יכול לקחת כחצי דקה.');
+  sh.append(st);
+  try {
+    const images = [];
+    for (const i of idx) {
+      const c = await renderPageImage(pages[i], 1);
+      images.push(c.toDataURL('image/jpeg', 0.82).split(',')[1]);
+    }
+    const raw = await askAI(images, STUDY_PROMPT(study.count), 4000);
+    const cards = parseCards(raw);
+    if (!cards.length) throw new Error('לא נוצרו כרטיסיות');
+    const deck = { id: uid(), name: idx.length === 1 ? `עמוד ${idx[0] + 1}` : `עמודים ${idx.map(i => i + 1).join(', ')}`, created: Date.now(), cards };
+    current.decks.push(deck);
+    await DB.put('notebooks', current);
+    if (study) startCards(deck);
+  } catch (e) {
+    if (!study) return;
+    const m = String(e && e.message || e);
+    st.textContent = /tainted|insecure|SecurityError/i.test(m) ? 'יש בעמודים תמונה מקושרת שאי אפשר לשלוח.' : 'לא הצלחתי: ' + m.slice(0, 300);
+    const back = el('button', 'btn', 'חזרה'); back.onclick = () => { study.view = 'home'; renderStudy(); };
+    sh.append(back);
+  }
+}
+
+/* --- flashcards --- */
+function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function startCards(deck) { study.view = 'cards'; study.deck = deck; study.order = deck.cards.slice(); study.i = 0; study.flipped = false; renderStudy(); }
+function renderCards(sh) {
+  const cards = study.order, c = cards[study.i];
+  sh.append(headerRow(study.deck.name, () => { study.view = 'home'; renderStudy(); }));
+  const prog = el('div', 'bar-prog'); const fill = el('div'); fill.style.width = ((study.i + 1) / cards.length * 100) + '%'; prog.append(fill);
+  sh.append(prog);
+  const card = el('div', 'flash' + (study.flipped ? ' flipped' : ''));
+  const inner = el('div', 'flash-inner');
+  const f = el('div', 'face front'); f.append(el('small', null, 'שאלה · לחץ כדי להפוך')); f.append(document.createTextNode(c.q));
+  const b = el('div', 'face back'); b.append(el('small', null, 'תשובה')); b.append(document.createTextNode(c.a));
+  inner.append(f, b); card.append(inner);
+  card.onclick = () => { study.flipped = !study.flipped; card.classList.toggle('flipped', study.flipped); };
+  sh.append(card);
+  const nav = el('div', 'nav');
+  const prev = el('button', 'btn', '→ הקודם'); prev.disabled = study.i === 0;
+  prev.onclick = () => { study.i--; study.flipped = false; renderStudy(); };
+  const next = el('button', 'btn primary', study.i === cards.length - 1 ? 'לבוחן ✓' : 'הבא ←');
+  next.onclick = () => { if (study.i === cards.length - 1) startQuiz(study.deck); else { study.i++; study.flipped = false; renderStudy(); } };
+  const cnt = el('div', 'count', `${study.i + 1} / ${cards.length}`);
+  const mix = el('button', 'btn', 'ערבוב'); mix.onclick = () => { study.order = shuffle(study.deck.cards); study.i = 0; study.flipped = false; renderStudy(); };
+  nav.append(prev, cnt, next);
+  sh.append(nav);
+  const nav2 = el('div', 'nav'); nav2.append(mix); sh.append(nav2);
+}
+
+/* --- quiz --- */
+function startQuiz(deck) { study.view = 'quiz'; study.deck = deck; study.order = shuffle(deck.cards); study.i = 0; study.answers = []; study.picked = null; renderStudy(); }
+function renderQuiz(sh) {
+  const cards = study.order, c = cards[study.i];
+  sh.append(headerRow('בוחן · ' + study.deck.name, () => { study.view = 'home'; renderStudy(); }));
+  const prog = el('div', 'bar-prog'); const fill = el('div'); fill.style.width = (study.i / cards.length * 100) + '%'; prog.append(fill);
+  sh.append(prog);
+  sh.append(el('div', 'muted', `שאלה ${study.i + 1} מתוך ${cards.length}`));
+  sh.append(el('div', 'q-text', c.q));
+  const opts = el('div', 'opts');
+  c.options.forEach((o, k) => {
+    const b = el('button', null, o);
+    if (study.picked != null) {
+      if (k === c.correct) b.classList.add('right');
+      else if (k === study.picked) b.classList.add('wrong');
+    }
+    b.onclick = () => {
+      if (study.picked != null) return;
+      study.picked = k;
+      study.answers.push({ card: c, picked: k, ok: k === c.correct });
+      renderStudy();
+    };
+    opts.append(b);
+  });
+  sh.append(opts);
+  if (study.picked != null) {
+    const ok = study.picked === c.correct;
+    sh.append(el('div', 'muted', ok ? '✓ נכון!' : `✗ התשובה הנכונה: ${c.options[c.correct]}`));
+    const next = el('button', 'btn primary', study.i === cards.length - 1 ? 'לתוצאות' : 'הבא ←');
+    next.onclick = () => {
+      if (study.i === cards.length - 1) { study.view = 'result'; }
+      else { study.i++; study.picked = null; }
+      renderStudy();
+    };
+    sh.append(next);
+  }
+}
+function renderResult(sh) {
+  const good = study.answers.filter(a => a.ok).length, total = study.answers.length;
+  sh.append(headerRow('תוצאות', () => { study.view = 'home'; renderStudy(); }));
+  sh.append(el('div', 'score', `${good} / ${total}`));
+  sh.append(el('div', 'muted', good === total ? 'מושלם! 🎉' : good / total >= 0.7 ? 'יפה מאוד!' : 'כדאי לעבור שוב על הכרטיסיות'));
+  const wrong = study.answers.filter(a => !a.ok);
+  if (wrong.length) {
+    sh.append(el('label', null, 'טעויות'));
+    wrong.forEach(w => {
+      const d = el('div', 'deck');
+      d.append(el('div', 'dname', `${w.card.q}\n← ${w.card.a}`));
+      d.querySelector('.dname').style.whiteSpace = 'pre-wrap';
+      sh.append(d);
+    });
+  }
+  const row = el('div', 'nav');
+  const again = el('button', 'btn primary', 'בוחן שוב'); again.onclick = () => startQuiz(study.deck);
+  const onlyWrong = el('button', 'btn', 'רק הטעויות');
+  onlyWrong.disabled = !wrong.length;
+  onlyWrong.onclick = () => { study.view = 'quiz'; study.order = shuffle(wrong.map(w => w.card)); study.i = 0; study.answers = []; study.picked = null; renderStudy(); };
+  const cards = el('button', 'btn', 'כרטיסיות'); cards.onclick = () => startCards(study.deck);
+  row.append(again, onlyWrong, cards);
+  sh.append(row);
 }
 
 /* ================= Export / print / backup ================= */
