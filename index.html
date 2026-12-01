@@ -234,7 +234,7 @@
     </div>
     <div class="muted" id="imgStatus"></div>
     <div class="img-grid" id="imgResults"></div>
-    <div class="muted">תמונות חופשיות לשימוש מ-Openverse · לחיצה על תמונה מוסיפה אותה לעמוד</div>
+    <div class="muted">תמונות מוויקיפדיה ומ-Openverse · לחיצה על תמונה מוסיפה אותה לעמוד</div>
   </div>
 </div>
 
@@ -1181,24 +1181,50 @@ async function searchImages(q) {
   $('imgStatus').textContent = 'מחפש…';
   $('imgResults').innerHTML = '';
   $('imgModal').classList.remove('hidden');
-  try {
-    const en = await toEnglish(q);
-    const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(en)}&page_size=30&mature=false`;
-    const data = await fetch(url).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
-    if (token !== searchToken) return;
-    const list = (data.results || []).filter(x => x.thumbnail);
-    $('imgStatus').textContent = list.length ? (en !== q ? `חיפשתי "${en}"` : '') : 'לא נמצאו תמונות. נסה מילה אחרת (באנגלית עובד הכי טוב).';
-    list.forEach(x => {
-      const b = document.createElement('button');
-      const im = document.createElement('img');
-      im.loading = 'lazy'; im.src = x.thumbnail; im.alt = x.title || '';
-      b.appendChild(im);
-      b.onclick = () => insertImage([x.thumbnail, x.url]);
-      $('imgResults').appendChild(b);
-    });
-  } catch (e) {
-    if (token === searchToken) $('imgStatus').textContent = 'החיפוש נכשל. בדוק חיבור לאינטרנט ונסה שוב.';
+  const en = await toEnglish(q);
+  const errors = [];
+  const getJSON = (url, name) => fetch(url).then(r => { if (!r.ok) throw new Error(name + ' ' + r.status); return r.json(); })
+    .catch(err => { errors.push(err.message || name); return null; });
+
+  // Wikipedia article images (Hebrew + English) — reliable, school-friendly
+  const wiki = (lang, term) => getJSON(
+    `https://${lang}.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=0&gsrlimit=24` +
+    `&gsrsearch=${encodeURIComponent(term)}&prop=pageimages&piprop=thumbnail&pithumbsize=700`, 'wiki-' + lang)
+    .then(d => d && d.query ? Object.values(d.query.pages).sort((a, b) => a.index - b.index)
+      .filter(p => p.thumbnail && !/\.svg/i.test(p.thumbnail.source))
+      .map(p => ({ thumb: p.thumbnail.source, urls: [p.thumbnail.source], title: p.title })) : []);
+  // Openverse — free-licensed photos
+  const openverse = getJSON(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(en)}&page_size=24&mature=false`, 'openverse')
+    .then(d => d && d.results ? d.results.filter(x => x.thumbnail).map(x => ({ thumb: x.thumbnail, urls: [x.thumbnail, x.url], title: x.title })) : []);
+
+  const jobs = [openverse, wiki('en', en)];
+  if (hasHebrew(q)) jobs.push(wiki('he', q));
+  const groups = await Promise.all(jobs);
+  if (token !== searchToken) return;
+
+  // mix the sources, drop duplicates
+  const seen = new Set(), list = [];
+  const max = Math.max(...groups.map(g => g.length));
+  for (let i = 0; i < max; i++) for (const g of groups) {
+    const x = g[i];
+    if (x && !seen.has(x.thumb)) { seen.add(x.thumb); list.push(x); }
   }
+  if (!list.length) {
+    $('imgStatus').textContent = errors.length === jobs.length
+      ? `החיפוש נכשל (${errors.join(', ')}). נסה שוב עוד רגע.`
+      : 'לא נמצאו תמונות. נסה מילה אחרת.';
+    return;
+  }
+  $('imgStatus').textContent = en !== q ? `חיפשתי גם "${en}"` : '';
+  list.forEach(x => {
+    const b = document.createElement('button');
+    const im = document.createElement('img');
+    im.loading = 'lazy'; im.src = x.thumb; im.alt = x.title || '';
+    im.onerror = () => b.remove();
+    b.appendChild(im);
+    b.onclick = () => insertImage(x.urls);
+    $('imgResults').appendChild(b);
+  });
 }
 async function loadAsDataURL(url) {
   const res = await fetch(url);

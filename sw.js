@@ -1,5 +1,5 @@
 // Service worker: lets the notebook open even without internet.
-const CACHE = 'mahberet-v3';
+const CACHE = 'mahberet-v4';
 const FILES = ['./', './index.html'];
 
 self.addEventListener('install', e => {
@@ -14,9 +14,10 @@ self.addEventListener('activate', e => {
   self.clients.claim();
 });
 
-// Network first (so updates show up), cache as fallback when offline.
+// Only the app's own files are cached. Image search and other sites go straight to the internet.
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
+  if (new URL(e.request.url).origin !== self.location.origin) return;
   e.respondWith(
     fetch(e.request)
       .then(res => {
